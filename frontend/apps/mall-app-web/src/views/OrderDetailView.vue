@@ -129,13 +129,18 @@
       </div>
     </div>
 
+    <div v-else class="od-loading">
+      <p>{{ loadError || '订单不存在或已删除' }}</p>
+      <router-link to="/order/list">返回我的订单</router-link>
+    </div>
+
     <!-- 底部操作栏 -->
-    <div v-if="order" class="od-bottom-bar">
+    <div v-if="order && !loading" class="od-bottom-bar">
       <div class="od-bottom-inner">
         <button v-if="order.status === 0" class="od-action od-action--primary" @click="handlePay">去付款</button>
-        <button v-if="order.status === 0" class="od-action" @click="handleCancel">取消订单</button>
-        <button v-if="order.status === 2" class="od-action od-action--primary" @click="handleConfirm">确认收货</button>
-        <button v-if="order.status === 3 || order.status === 4" class="od-action od-action--danger" @click="handleDelete">删除订单</button>
+        <button v-if="order.status === 0" class="od-action" @click="handleAction('cancel')">取消订单</button>
+        <button v-if="order.status === 2" class="od-action od-action--primary" @click="handleAction('receive')">确认收货</button>
+        <button v-if="order.status === 3 || order.status === 4" class="od-action od-action--danger" @click="handleAction('delete')">删除订单</button>
       </div>
     </div>
   </div>
@@ -143,17 +148,18 @@
 
 <script setup lang="ts">
 import { payOrder } from '@/utils/orderPayment'
-import { paymentApi } from '@mall/api-sdk/app'
+import { confirmOrderAction, type OrderAction } from '@/utils/orderActions'
+import { paymentApi, portalOrderApi } from '@mall/api-sdk/app'
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { showToast, showConfirmDialog } from 'vant'
-import { portalOrderApi } from '@mall/api-sdk/app'
+import { showToast } from 'vant'
 import type { OrderDetail } from '@mall/api-sdk/app/order'
 
 const router = useRouter()
 const route = useRoute()
 
 const loading = ref(true)
+const loadError = ref('')
 const order = ref<OrderDetail | null>(null)
 const discounts = computed(() => [
   ['活动优惠', order.value?.promotionAmount], ['优惠券', order.value?.couponAmount],
@@ -177,7 +183,7 @@ function statusHint(s?: number) {
 
 function payTypeText(t?: number) {
   switch (t) {
-    case 0: return '未支付'
+    case 0: return order.value?.paymentTime && order.value.payAmount === 0 ? '零元支付' : '未支付'
     case 1: return '支付宝'
     case 2: return '微信'
     default: return '未知'
@@ -243,47 +249,35 @@ function stepDone(idx: number) {
 
 async function fetchDetail() {
   loading.value = true
+  loadError.value = ''
   try {
     const id = Number(route.params.id)
     const { data } = await portalOrderApi.detail(id)
     order.value = data.data
-    if (data.data.status === 0 && data.data.paymentId) {
+    if (data.data?.status === 0 && data.data.paymentId) {
       try {
         await paymentApi.query(id)
         order.value = (await portalOrderApi.detail(id)).data.data
       } catch { showToast('支付结果暂未确认，可稍后刷新') }
     }
+  } catch (error) {
+    order.value = null
+    loadError.value = (error as Error).message || '订单加载失败'
   } finally { loading.value = false }
 }
 
 async function handlePay() {
   if (!order.value) return
-  try { await payOrder(order.value.id) } catch (error) { showToast((error as Error).message); return }
-  fetchDetail()
+  try { await payOrder(order.value.id) } catch (error) { showToast((error as Error).message) }
+  await fetchDetail()
 }
 
-async function handleCancel() {
+async function handleAction(action: OrderAction) {
   if (!order.value) return
-  await showConfirmDialog({ title: '确认取消订单？' })
-  await portalOrderApi.cancelUserOrder(order.value.id)
-  showToast('已取消')
-  fetchDetail()
-}
-
-async function handleConfirm() {
-  if (!order.value) return
-  await showConfirmDialog({ title: '确认收货？' })
-  await portalOrderApi.confirmReceiveOrder(order.value.id)
-  showToast('已确认收货')
-  fetchDetail()
-}
-
-async function handleDelete() {
-  if (!order.value) return
-  await showConfirmDialog({ title: '确认删除？' })
-  await portalOrderApi.deleteOrder(order.value.id)
-  showToast('已删除')
-  router.replace('/order/list')
+  const result = await confirmOrderAction(action, order.value.id)
+  if (result === 'dismissed') return
+  if (result === 'success' && action === 'delete') await router.replace('/order/list')
+  else await fetchDetail()
 }
 
 onMounted(fetchDetail)

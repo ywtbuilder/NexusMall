@@ -67,11 +67,13 @@ public class CartServiceImpl implements CartService {
     }
 
     @Override
-    public OmsCartItem getCartProduct(Long productId) {
+    public OmsCartItem getCartProduct(Long productId, Long memberId) {
         return cartItemMapper.selectOne(
                 new LambdaQueryWrapper<OmsCartItem>()
                         .eq(OmsCartItem::getProductId, productId)
+                        .eq(OmsCartItem::getMemberId, memberId)
                         .eq(OmsCartItem::getDeleteStatus, 0)
+                        .orderByDesc(OmsCartItem::getId)
                         .last("LIMIT 1"));
     }
 

@@ -28,8 +28,8 @@ public class OrderCancelConsumer {
     public void handle(Long orderId) {
         log.info("收到订单超时取消消息，orderId={}", orderId);
         try {
-            portalOrderService.cancelOrder(orderId);
-            log.info("订单超时取消成功，orderId={}", orderId);
+            if (portalOrderService.cancelIfExpired(orderId) == 1)
+                log.info("订单超时取消成功，orderId={}", orderId);
         } catch (Exception e) {
             log.error("订单超时取消失败，orderId={}", orderId, e);
         }

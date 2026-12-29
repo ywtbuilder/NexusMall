@@ -157,8 +157,9 @@ flowchart LR
 - 队列定义：`RabbitMqConfig`
   - `mall.order.ttl`（延迟队列）
   - `mall.order.cancel`（死信消费队列）
-- 消费入口：`OrderCancelConsumer#handle(Long orderId)` -> `PortalOrderService.cancelOrder(orderId)`
-- 现状：消费者与拓扑已具备，当前代码未检索到生产端 `RabbitTemplate.convertAndSend`。
+- `OrderCancelConsumer#expireUnpaidOrders` 默认每分钟扫描一批，最多处理 100 单。每笔订单独立提交，预留异常只回滚该单。延迟队列的消费者 `handle` 也会通过 `cancelIfExpired` 复核截止时间。当前代码未检索到延迟消息生产端。
+- 订单设置第 1 行分别指定秒杀订单和普通订单的支付时限。V3 迁移的默认值为 60 和 120 分钟。旧订单没有类型时使用普通订单时限。买家调用 `POST /order/cancelTimeOutOrder` 只处理本人的订单。
+- 支付链接最长有效 15 分钟，且不得晚于订单截止时间。已发起支付的订单由支付对账处理。渠道返回已支付时入账，确认关单后才释放预留。渠道暂时查不到交易时，保留从发起支付起 16 分钟的等待期。
 
 ### 8.3 ES 商品同步链路
 

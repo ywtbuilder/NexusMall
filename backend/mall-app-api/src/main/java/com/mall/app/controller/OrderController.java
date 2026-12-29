@@ -136,10 +136,10 @@ public class OrderController {
                 : CommonResult.failed("订单无法删除");
     }
 
-    @Operation(summary = "自动取消超时订单（内部调用）")
+    @Operation(summary = "取消当前会员的超时订单")
     @PostMapping("/cancelTimeOutOrder")
     public CommonResult<Integer> cancelTimeOutOrder() {
-        int count = portalOrderService.cancelTimeOutOrder();
+        int count = portalOrderService.cancelMemberTimeOutOrder(getCurrentMemberId());
         return CommonResult.success(count);
     }
 }

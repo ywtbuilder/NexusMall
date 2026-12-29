@@ -43,7 +43,7 @@ export const cartApi = {
     appRequest.get<ApiResult<number>>('/cart/update/quantity', { params: { id, quantity } }),
 
   getProduct: (productId: number) =>
-    appRequest.get<ApiResult<CartItem>>(`/cart/getProduct/${productId}`),
+    appRequest.get<ApiResult<CartItem | null>>(`/cart/getProduct/${productId}`),
 
   updateAttr: (data: CartItem) =>
     appRequest.post<ApiResult<number>>('/cart/update/attr', data),

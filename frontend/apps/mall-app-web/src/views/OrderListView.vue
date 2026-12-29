@@ -15,7 +15,7 @@
       <div class="ol-tabs-inner">
         <button v-for="tab in tabs" :key="tab.value"
           :class="['ol-tab', activeTab === tab.value && 'ol-tab--active']"
-          @click="switchTab(tab.value)">
+          @click="selectTab(tab.value)">
           {{ tab.label }}
         </button>
       </div>
@@ -60,9 +60,9 @@
             </div>
             <div class="oc-actions" @click.stop>
               <button v-if="order.status === 0" class="oc-btn oc-btn--primary" @click="handlePay(order)">去付款</button>
-              <button v-if="order.status === 0" class="oc-btn" @click="handleCancel(order)">取消订单</button>
-              <button v-if="order.status === 2" class="oc-btn oc-btn--primary" @click="handleConfirm(order)">确认收货</button>
-              <button v-if="order.status === 3 || order.status === 4" class="oc-btn oc-btn--danger" @click="handleDelete(order)">删除</button>
+              <button v-if="order.status === 0" class="oc-btn" @click="handleAction(order, 'cancel')">取消订单</button>
+              <button v-if="order.status === 2" class="oc-btn oc-btn--primary" @click="handleAction(order, 'receive')">确认收货</button>
+              <button v-if="order.status === 3 || order.status === 4" class="oc-btn oc-btn--danger" @click="handleAction(order, 'delete')">删除</button>
               <button class="oc-btn" @click="goDetail(order.id)">查看详情</button>
             </div>
           </div>
@@ -87,13 +87,15 @@
 
 <script setup lang="ts">
 import { payOrder } from '@/utils/orderPayment'
-import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
-import { showToast, showConfirmDialog } from 'vant'
+import { confirmOrderAction, type OrderAction } from '@/utils/orderActions'
+import { ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { showToast } from 'vant'
 import { portalOrderApi } from '@mall/api-sdk/app'
 import type { OrderDetail } from '@mall/api-sdk/app/order'
 
 const router = useRouter()
+const route = useRoute()
 
 const tabs = [
   { label: '全部', value: -1 },
@@ -108,6 +110,7 @@ const list = ref<OrderDetail[]>([])
 const loading = ref(false)
 const finished = ref(false)
 const pageNum = ref(1)
+let revision = 0
 
 function statusText(s?: number) {
   return ['待付款', '待发货', '已发货', '已完成', '已关闭'][s ?? 0] ?? '未知'
@@ -150,52 +153,53 @@ function goDetail(orderId: number) {
 }
 
 async function loadMore() {
+  if (loading.value || finished.value) return
+  const current = revision
   loading.value = true
   try {
     const params: Record<string, unknown> = { pageNum: pageNum.value, pageSize: 10 }
     if (activeTab.value >= 0) params.status = activeTab.value
     const { data } = await portalOrderApi.list(params)
+    if (current !== revision) return
     list.value.push(...data.data.list)
-    if (data.data.list.length < 10) finished.value = true
+    finished.value = data.data.list.length < 10 || list.value.length >= data.data.total
     pageNum.value++
-  } finally { loading.value = false }
+  } catch (error) {
+    if (current === revision) showToast((error as Error).message || '订单加载失败')
+  } finally {
+    if (current === revision) loading.value = false
+  }
 }
 
-function switchTab(val: number) {
-  activeTab.value = val
+function selectTab(val: number) {
+  if (activeTab.value === val) return
+  void router.replace({ query: { ...route.query, status: val < 0 ? undefined : String(val) } })
+}
+
+function reload() {
+  revision++
+  loading.value = false
   list.value = []
   pageNum.value = 1
   finished.value = false
-  loadMore()
+  return loadMore()
 }
 
 async function handlePay(order: OrderDetail) {
-  try { await payOrder(order.id) } catch (error) { showToast((error as Error).message); return }
-  switchTab(activeTab.value)
+  try { await payOrder(order.id) } catch (error) { showToast((error as Error).message) }
+  await reload()
 }
 
-async function handleCancel(order: OrderDetail) {
-  await showConfirmDialog({ title: '确认取消订单？' })
-  await portalOrderApi.cancelUserOrder(order.id)
-  showToast('已取消')
-  switchTab(activeTab.value)
+async function handleAction(order: OrderDetail, action: OrderAction) {
+  const result = await confirmOrderAction(action, order.id)
+  // 删除会改变后续分页的偏移，取消失败也可能是渠道刚刚确认付款。
+  if (result !== 'dismissed') await reload()
 }
 
-async function handleConfirm(order: OrderDetail) {
-  await showConfirmDialog({ title: '确认收货？' })
-  await portalOrderApi.confirmReceiveOrder(order.id)
-  showToast('已确认收货')
-  switchTab(activeTab.value)
-}
-
-async function handleDelete(order: OrderDetail) {
-  await showConfirmDialog({ title: '确认删除？' })
-  await portalOrderApi.deleteOrder(order.id)
-  showToast('已删除')
-  list.value = list.value.filter(o => o.id !== order.id)
-}
-
-onMounted(() => loadMore())
+watch(() => route.query.status, status => {
+  activeTab.value = tabs.find(tab => String(tab.value) === status)?.value ?? -1
+  void reload()
+}, { immediate: true })
 </script>
 
 <style scoped>

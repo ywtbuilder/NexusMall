@@ -84,8 +84,7 @@
     <!-- 底部结算栏 -->
     <div v-if="list.length" class="cart-bar">
       <div class="bar-left">
-        <van-checkbox v-model="allChecked" @click="toggleAll" />
-        <span class="bar-all">全选</span>
+        <van-checkbox v-model="allChecked"><span class="bar-all">全选</span></van-checkbox>
       </div>
       <div class="bar-right">
         <div class="bar-total">
@@ -136,14 +135,6 @@ const totalPrice = computed(() => {
     .filter(i => checkedIds.value.includes(i.id))
     .reduce((sum, i) => sum + (i.price ?? 0) * (i.quantity ?? 1), 0) * 100
 })
-
-function toggleAll() {
-  if (allChecked.value) {
-    checkedIds.value = []
-  } else {
-    checkedIds.value = list.value.map(i => i.id)
-  }
-}
 
 async function fetchCart() {
   loading.value = true

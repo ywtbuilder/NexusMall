@@ -5,10 +5,12 @@ import static org.mockito.Mockito.*;
 
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.mall.app.controller.CartController;
 import com.mall.app.controller.OrderController;
 import com.mall.app.service.OrderPayments;
 import com.mall.common.exception.ApiException;
 import com.mall.module.cart.service.CartCheckout;
+import com.mall.module.cart.service.CartService;
 import com.mall.module.cart.service.impl.CartServiceImpl;
 import com.mall.module.marketing.entity.SmsCoupon;
 import com.mall.module.marketing.service.CheckoutCoupons;
@@ -30,6 +32,7 @@ import com.mall.module.payment.service.AlipayGateway;
 import com.mall.module.product.dto.PmsProductParam;
 import com.mall.module.product.entity.PmsProductFullReduction;
 import com.mall.module.product.entity.PmsSkuStock;
+import com.mall.module.product.mapper.PmsSkuStockMapper;
 import com.mall.module.product.service.BrandService;
 import com.mall.module.product.service.CatalogPromotions;
 import com.mall.module.product.service.CheckoutInventory;
@@ -66,6 +69,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
@@ -145,6 +149,8 @@ class CheckoutFlowTest {
     }
 
     @Autowired JdbcTemplate db;
+    @Autowired CartService carts;
+    @Autowired PmsSkuStockMapper skuMapper;
     @Autowired CheckoutService checkout;
     @Autowired PortalOrderService orders;
     @Autowired ProductService catalog;
@@ -293,6 +299,23 @@ class CheckoutFlowTest {
     }
 
     @Test
+    void cartSelectionIsScopedToTheCurrentBuyer() {
+        var members = mock(MemberService.class);
+        var guest = new UmsMember();
+        guest.setId(2L);
+        when(members.getMemberByUsername("guest")).thenReturn(guest);
+        var controller = new CartController(carts, members, catalog, skuMapper);
+        SecurityContextHolder.getContext()
+                .setAuthentication(new TestingAuthenticationToken("guest", null));
+        try {
+            assertThat(controller.getCartProduct(20L).getData()).isNull();
+            assertThat(controller.getCartProduct(10L).getData().getId()).isEqualTo(24L);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
     void checkoutAndCancelRestoreEveryReservationExactlyOnce() {
         var r = request("retry");
         assertThat(checkout.confirm(1, r).calcAmount().payAmount()).isEqualByComparingTo("64");
@@ -360,8 +383,7 @@ class CheckoutFlowTest {
         assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isZero();
     }
 
-    @Test
-    void flashQuotaFailureRollsBackAndCancelReturnsQuota() {
+    private void flashCampaign(int memberLimit) {
         var today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         db.update(
                 "INSERT INTO sms_flash_promotion(id,status,start_date,end_date) VALUES(4,1,?,?)",
@@ -373,7 +395,13 @@ class CheckoutFlowTest {
         db.update(
                 "INSERT INTO"
                     + " sms_flash_promotion_product_relation(id,flash_promotion_id,flash_promotion_session_id,product_id,flash_promotion_price,flash_promotion_count,flash_promotion_limit)"
-                    + " VALUES(6,4,5,10,12,4,1)");
+                    + " VALUES(6,4,5,10,12,4,?)",
+                memberLimit);
+    }
+
+    @Test
+    void flashQuotaFailureRollsBackAndCancelReturnsQuota() {
+        flashCampaign(1);
         var r =
                 new CheckoutRequest(
                         List.of(21L), 7L, null, null, 0, null, "flash", new BigDecimal("24"));
@@ -392,6 +420,155 @@ class CheckoutFlowTest {
         assertThat(n("SELECT flash_promotion_count FROM sms_flash_promotion_product_relation"))
                 .isEqualTo(4);
         assertThat(n("SELECT COUNT(*) FROM sms_flash_allocation")).isZero();
+    }
+
+    @Test
+    void timeoutReleasesOnlyDueOrdersAndRestoresFlashStockAndBenefitsOnce() {
+        flashCampaign(2);
+        db.update("UPDATE sms_coupon SET min_point=20");
+        db.update(
+                "INSERT INTO oms_order_setting(id,flash_order_overtime,normal_order_overtime)"
+                        + " VALUES(1,15,60)");
+        var flash =
+                checkout.place(
+                        1,
+                        new CheckoutRequest(
+                                List.of(21L), 7L, null, 31L, 100, null, "flash", BigDecimal.valueOf(13)));
+        var regular =
+                checkout.place(
+                        1,
+                        new CheckoutRequest(List.of(22L), 7L, null, null, 0, null, "regular", null));
+        db.update("UPDATE oms_order SET create_time=?", LocalDateTime.now().minusMinutes(20));
+        assertThat(orders.cancelIfExpired(regular.getId())).isZero();
+        assertThat(orders.cancelTimeOutOrder()).isOne();
+        assertThat(orders.detail(flash.getId(), 1L).getStatus()).isEqualTo(4);
+        assertThat(orders.detail(regular.getId(), 1L).getStatus()).isZero();
+        assertThat(orders.cancelTimeOutOrder()).isZero();
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isZero();
+        assertThat(n("SELECT flash_promotion_count FROM sms_flash_promotion_product_relation"))
+                .isEqualTo(4);
+        assertThat(n("SELECT COUNT(*) FROM sms_flash_allocation")).isZero();
+        assertThat(n("SELECT use_status FROM sms_coupon_history")).isZero();
+        assertThat(n("SELECT integration FROM ums_member WHERE id=1")).isEqualTo(500);
+        assertThat(n("SELECT stock FROM pms_product WHERE id=20")).isEqualTo(3);
+        db.update("UPDATE oms_order SET create_time=?", LocalDateTime.now().minusMinutes(61));
+        assertThat(orders.cancelTimeOutOrder()).isOne();
+        assertThat(n("SELECT stock FROM pms_product WHERE id=20")).isEqualTo(4);
+    }
+
+    @Test
+    void buyerTimeoutActionOnlyCancelsTheBuyersOrdersAndTheJobStillScansAllMembers() {
+        var buyerOrder = checkout.place(1, request("buyer-timeout"));
+        var guestOrder =
+                checkout.place(
+                        2,
+                        new CheckoutRequest(List.of(24L), 8L, null, null, 0, null, "guest", null));
+        db.update("UPDATE oms_order SET create_time=?,order_type=NULL", LocalDateTime.now().minusDays(1));
+        var members = mock(MemberService.class);
+        var buyer = new UmsMember();
+        buyer.setId(1L);
+        when(members.getMemberByUsername("buyer")).thenReturn(buyer);
+        var controller = new OrderController(orders, members, checkout, payments);
+        SecurityContextHolder.getContext()
+                .setAuthentication(new TestingAuthenticationToken("buyer", null));
+        try {
+            assertThat(controller.cancelTimeOutOrder().getData()).isOne();
+            assertThat(orders.detail(buyerOrder.getId(), 1L).getStatus()).isEqualTo(4);
+            assertThat(orders.detail(guestOrder.getId(), 2L).getStatus()).isZero();
+            assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isOne();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+        assertThat(orders.cancelTimeOutOrder()).isOne();
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isZero();
+    }
+
+    @Test
+    void aConfirmedPaymentWinsAgainstALateTimeout() {
+        var id = checkout.place(1, request("paid-at-expiry")).getId();
+        var reference = payments.create(1, id, 1).outTradeNo();
+        db.update("UPDATE oms_order SET create_time=?", LocalDateTime.now().minusDays(1));
+        when(gateway.query(reference))
+                .thenReturn(new AlipayGateway.Trade("TRADE_SUCCESS", reference, "t2", BigDecimal.valueOf(64)));
+        assertThat(payments.cancel(1, id)).isFalse();
+        verify(gateway, never()).close(anyString());
+        assertThat(orders.cancelIfExpired(id)).isZero();
+        assertThat(orders.detail(id, 1L).getStatus()).isOne();
+        assertThat(n("SELECT stock FROM pms_sku_stock")).isEqualTo(6);
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isZero();
+        assertThat(n("SELECT use_status FROM sms_coupon_history")).isOne();
+        assertThat(n("SELECT integration FROM ums_member WHERE id=1")).isEqualTo(400);
+    }
+
+    @Test
+    void aBrokenReservationRollsBackOnlyItsOwnTimeoutAndCanBeRetried() {
+        var broken = checkout.place(1, request("broken"));
+        var valid =
+                checkout.place(
+                        1,
+                        new CheckoutRequest(List.of(23L), 7L, null, null, 0, null, "valid", null));
+        db.update("UPDATE oms_order SET create_time=?", LocalDateTime.now().minusDays(1));
+        // The first line's lock must survive failure to release the second line.
+        db.update(
+                "UPDATE oms_order_item SET product_sku_id=404 WHERE order_id=? AND product_id=20",
+                broken.getId());
+        assertThat(orders.cancelTimeOutOrder()).isOne();
+        assertThat(orders.detail(valid.getId(), 1L).getStatus()).isEqualTo(4);
+        assertThat(orders.detail(broken.getId(), 1L).getStatus()).isZero();
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isEqualTo(2);
+        assertThat(n("SELECT stock FROM pms_product WHERE id=20")).isEqualTo(3);
+        assertThat(n("SELECT integration FROM ums_member WHERE id=1")).isEqualTo(400);
+        db.update("UPDATE oms_order_item SET product_sku_id=NULL WHERE product_sku_id=404");
+        assertThat(orders.cancelTimeOutOrder()).isOne();
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isZero();
+        assertThat(n("SELECT stock FROM pms_product WHERE id=20")).isEqualTo(4);
+    }
+
+    @Test
+    void expiredOrdersCannotStartPaymentEvenBeforeTheNextScan() {
+        var id = checkout.place(1, request("expired")).getId();
+        db.update("UPDATE oms_order SET create_time=?", LocalDateTime.now().minusDays(1));
+        assertThatThrownBy(() -> payments.create(1, id, 1)).isInstanceOf(ApiException.class);
+        assertThat(n("SELECT COUNT(*) FROM oms_payment_log")).isZero();
+        verifyNoInteractions(gateway);
+        assertThat(orders.cancelTimeOutOrder()).isOne();
+    }
+
+    @Test
+    void checkoutLinksCannotExtendOrderLifetimeAndMissingTradesKeepTheirGracePeriod() {
+        var id = checkout.place(1, request("near-deadline")).getId();
+        var created = LocalDateTime.now().minusMinutes(54).withNano(0);
+        db.update("UPDATE oms_order SET create_time=?", created);
+        var reference = payments.create(1, id, 1).outTradeNo();
+        verify(gateway).paymentUrl(eq(id), eq(reference), any(), eq(created.plusMinutes(60)));
+        db.update("UPDATE oms_order SET create_time=?", created.minusMinutes(10));
+        when(gateway.query(reference))
+                .thenReturn(new AlipayGateway.Trade("MISSING", reference, null, null));
+        assertThat(orders.cancelIfExpired(id)).isZero();
+        assertThat(payments.query(1, id).paid()).isFalse();
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isEqualTo(2);
+        db.update("UPDATE oms_payment_log SET create_time=?", LocalDateTime.now().minusMinutes(17));
+        assertThat(payments.query(1, id).paid()).isFalse();
+        assertThat(orders.detail(id, 1L).getStatus()).isEqualTo(4);
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isZero();
+    }
+
+    @Test
+    void aPaymentInProgressMustBeReconciledBeforeRelease() {
+        var id = checkout.place(1, request("pending")).getId();
+        var reference = payments.create(1, id, 1).outTradeNo();
+        db.update("UPDATE oms_order SET create_time=?", LocalDateTime.now().minusDays(1));
+        assertThat(orders.cancelTimeOutOrder()).isZero();
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isEqualTo(2);
+        when(gateway.query(reference))
+                .thenReturn(new AlipayGateway.Trade("WAIT_BUYER_PAY", reference, null, null));
+        when(gateway.close(reference)).thenReturn(false, true);
+        assertThat(payments.query(1, id).paid()).isFalse();
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isEqualTo(2);
+        assertThat(payments.query(1, id).paid()).isFalse();
+        assertThat(orders.detail(id, 1L).getStatus()).isEqualTo(4);
+        assertThat(n("SELECT lock_stock FROM pms_sku_stock")).isZero();
+        assertThat(n("SELECT integration FROM ums_member WHERE id=1")).isEqualTo(500);
     }
 
     @Test

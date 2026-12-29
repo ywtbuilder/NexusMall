@@ -22,7 +22,7 @@ public interface CartService {
     int updateQuantity(Long id, Long memberId, Integer quantity);
 
     /** 获取购物车商品规格（重选规格） */
-    OmsCartItem getCartProduct(Long productId);
+    OmsCartItem getCartProduct(Long productId, Long memberId);
 
     /** 修改购物车中商品规格 */
     int updateAttr(OmsCartItem cartItem);

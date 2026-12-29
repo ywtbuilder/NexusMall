@@ -77,6 +77,8 @@ public class OrderPayments {
         if (order.getStatus() != 0
                 || order.getPayAmount() == null
                 || order.getPayAmount().signum() < 0) throw new ApiException("该订单无法支付");
+        var deadline = orders.paymentDeadline(order);
+        if (!LocalDateTime.now().isBefore(deadline)) throw new ApiException("订单已超时，请刷新订单状态");
         boolean free = order.getPayAmount().signum() == 0;
         if (!free && (type != 1 || !("mock".equals(mode) || gateway.isPresent())))
             throw new ApiException("尚未配置此支付渠道");
@@ -110,6 +112,7 @@ public class OrderPayments {
         }
         if (!"alipay".equals(log.getCallbackContent())) throw new ApiException("请使用订单原支付渠道");
         var expires = log.getCreateTime().plusMinutes(15);
+        if (deadline.isBefore(expires)) expires = deadline;
         if (!LocalDateTime.now().isBefore(expires)) throw new ApiException("支付链接已过期，请刷新订单状态");
         var payUrl =
                 channel()
@@ -184,10 +187,13 @@ public class OrderPayments {
             accept(order, log, trade);
             return false;
         }
-        boolean expired = LocalDateTime.now().isAfter(log.getCreateTime().plusMinutes(16));
+        var now = LocalDateTime.now();
+        boolean expired = !now.isBefore(log.getCreateTime().plusMinutes(16));
+        // 已签发的链接可能早于本次超时配置，渠道未查到交易时仍需等完整有效期和宽限期。
         boolean closed =
                 "TRADE_CLOSED".equals(trade.state()) || expired && "MISSING".equals(trade.state());
-        if (!closed && (cancel || expired) && "WAIT_BUYER_PAY".equals(trade.state()))
+        if (!closed && "WAIT_BUYER_PAY".equals(trade.state())
+                && (cancel || expired || !now.isBefore(orders.paymentDeadline(order))))
             closed = channel().close(order.getPaymentId());
         if (!closed) return false;
         mapper.update(

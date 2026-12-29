@@ -117,8 +117,7 @@ public class CartController {
     @Operation(summary = "获取购物车商品规格（重选规格）")
     @GetMapping("/getProduct/{productId}")
     public CommonResult<OmsCartItem> getCartProduct(@PathVariable Long productId) {
-        // getCartProduct 查询的是商品信息用于重选规格，非购物车项，无需 memberId
-        OmsCartItem cartItem = cartService.getCartProduct(productId);
+        OmsCartItem cartItem = cartService.getCartProduct(productId, getCurrentMemberId());
         return CommonResult.success(cartItem);
     }
 

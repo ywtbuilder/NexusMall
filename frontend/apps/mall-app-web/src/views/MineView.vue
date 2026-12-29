@@ -163,19 +163,19 @@
             </span>
           </div>
           <div class="order-icons">
-            <div class="order-icon-item" @click="$router.push('/order/list')">
+            <div class="order-icon-item" @click="$router.push('/order/list?status=0')">
               <div class="order-icon-wrap" style="background:#fff5e8">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f5a623" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
               </div>
               <span>待付款</span>
             </div>
-            <div class="order-icon-item" @click="$router.push('/order/list')">
+            <div class="order-icon-item" @click="$router.push('/order/list?status=1')">
               <div class="order-icon-wrap" style="background:#fff0f5">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e3000b" stroke-width="1.8" stroke-linecap="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
               </div>
               <span>待发货</span>
             </div>
-            <div class="order-icon-item" @click="$router.push('/order/list')">
+            <div class="order-icon-item" @click="$router.push('/order/list?status=2')">
               <div class="order-icon-wrap" style="background:#f0f7ff">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1890ff" stroke-width="1.8" stroke-linecap="round"><rect x="1" y="3" width="15" height="13" rx="1"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
               </div>

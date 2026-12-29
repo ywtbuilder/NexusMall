@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.mall.module.order.dto.OmsOrderDetail;
 import com.mall.module.order.entity.OmsOrder;
 
+import java.time.LocalDateTime;
+
 /**
  * 前台订单服务
  */
@@ -17,7 +19,16 @@ public interface PortalOrderService {
     /** 自动取消超时订单 */
     int cancelTimeOutOrder();
 
-    /** 系统取消订单（超时/管理员，无所有权校验） */
+    /** 买家请求只处理本人的超时订单。 */
+    int cancelMemberTimeOutOrder(long memberId);
+
+    /** 延迟消息到达时，按订单当前超时设置复核后再取消。 */
+    int cancelIfExpired(Long orderId);
+
+    /** 按下单时间和订单类型计算最晚支付时间。 */
+    LocalDateTime paymentDeadline(OmsOrder order);
+
+    /** 系统取消订单（对账/管理员，无所有权校验） */
     int cancelOrder(Long orderId);
 
     /** 用户取消订单（含所有权校验） */

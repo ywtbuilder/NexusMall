@@ -131,7 +131,7 @@ export const portalOrderApi = {
     appRequest.get<ApiResult<PageResult<OrderDetail>>>('/order/list', { params }),
 
   detail: (orderId: number) =>
-    appRequest.get<ApiResult<OrderDetail>>(`/order/detail/${orderId}`),
+    appRequest.get<ApiResult<OrderDetail | null>>(`/order/detail/${orderId}`),
 
   confirmReceiveOrder: (orderId: number) =>
     appRequest.post<ApiResult<null>>('/order/confirmReceiveOrder', null, { params: { orderId } }),
